@@ -834,12 +834,23 @@ append_csv_data(File, Rows) :-
         close(Out)
     ).
 
-% generate a test cases of size BKsize with E examples each for mode M
+% generate a test case of size 2^BKsize2Pow for mode M
+tcgen(Mode,Type,BKsize2Pow) :-
+  BKsize is 2^BKsize2Pow,
+  Exsize is round(BKsize/5),
+  tcgen(Mode,Type,BKsize,Exsize).
+% generate a test case of size BKsize with E examples each for mode M
 tcgen(Mode,Type,BKsize,Exsize) :-
-  try(50,export_abalpb(Mode,Type,BKsize,Exsize)).
+  try(BKsize,export_abalpb(Mode,Type,BKsize,Exsize)).
   
+% generate N test cases of size 2^BKsize2Pow for mode M
+tcgenN(N,Mode,Type,BKsize2Pow) :-
+    BKsize is 2^BKsize2Pow,
+    Exsize is round(BKsize/5),
+    tcgenN(N,Mode,Type,BKsize,Exsize).
 
-tcgen(N,Mode,Type,BKsize,Exsize) :-
+% generate N test case of size BKsize with E examples each for mode M
+tcgenN(N,Mode,Type,BKsize,Exsize) :-
     ablp_dirname(Mode,Type,BKsize,Exsize, Dir),
     (   exists_directory(Dir)
     ->  true

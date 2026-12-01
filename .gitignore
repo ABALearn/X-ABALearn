@@ -6,3 +6,6 @@ cc.pl
 *.sol*
 *.csv
 *.log
+*.oracle.*
+*.tablp.*
+*.5fCV.*
