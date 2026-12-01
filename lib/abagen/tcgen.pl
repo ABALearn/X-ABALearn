@@ -587,8 +587,8 @@ try_aux(N,Max,G) :-
   ( G -> true ; ( M is N+1, try_aux(M,Max,G) ) ).
 
 % export_abalpb/4
-export_abalpb(Mode,Type,BKsize,Exsize) :-
-    ( BKsize>=10, Exsize>=5 ),
+export_abalpb(Mode,Type,BKsize,ExsizeIn) :-
+    ( BKsize>=10, ExsizeIn>=5 ),
     oracle_hparams(BKsize, R,P,C,A,F,BdL),
     gensym('abaf.',BaseFileName),
     generate_abaf(P,C,A,F,BdL,R, Pred,Univ,Facts,Rules,Asms,Contr),
@@ -598,13 +598,18 @@ export_abalpb(Mode,Type,BKsize,Exsize) :-
     print_abaf(Facts,Rules,Contr),
     told,
     % LearnPred is a subset of the predicates different from assumptions
-    ( Type == tabular 
-    ->  NLearnPred = 1
-    ;   (  length(Pred,NPred),
-           random_between(1,NPred,TBL),
-           NLearnPred = TBL % TBL1 is min(30,TBL),    
+    length(Pred,NPred),
+    MaxNLearnPred is 4 + round(NPred*10/100),
+    random_between(1,MaxNLearnPred, NLearnPredTmp),
+    (   Type == tabular
+    ->  (   NLearnPred = 1,
+            Exsize is max(5, round(ExsizeIn/NLearnPredTmp)),
+            write('ExsizeIn: '), write(ExsizeIn), write(' Rand.Learn: '), write(NLearnPredTmp), nl
         )
-    ),
+    ;   (   NLearnPred = NLearnPredTmp,
+            Exsize = ExsizeIn
+        )
+    ),   
     % Examples are generated from extensions
     constants_in(Facts, FCs), sort(FCs,Cs),
     ( arclaims_from_extensions_file(Mode,ORACLEFileName,Pred,Cs,NLearnPred,Exsize, S,LearnPred,Ep,En) -> 
@@ -636,7 +641,7 @@ export_abalpb(Mode,Type,BKsize,Exsize) :-
     told,
     %%%
     write('abalpb: '), nl,
-    write('  Mode: '), write(Mode), nl,
+    write('  Mode:    '), write(Mode), nl,
     write('  Facts:   '), length(SFacts,SFactsL), write(SFactsL), nl,
     write('  Rules:   '), length(SRules,SRulesL), write(SRulesL), nl,       
     write('  Pos.Ex.: '), length(Ep,EpL), write(EpL), nl,
