@@ -103,10 +103,20 @@ xabal_proc(BK,R1,Ep0,En0,Ep,En,Lp, Ro) :-
   atom_concat(BKBaseName,'.sol.asp',OutASP),
   asp(Ro,[],[],[],[],[], RoASP),
   dump_rules(RoASP,OutASP),
-  ( lopt(check_ic) -> 
-    ( asp(Ro,Ep0,En0,Ep,En,[], RoASPwIC), atom_concat(BKBaseName,'.sol_chk.asp',OutASPwIC),  dump_rules(RoASPwIC,OutASPwIC) ) 
-  ;
-    true
+  (   lopt(check_ic)
+  ->  (   atom_concat(BKBaseName,'.sol_chk.asp', OutASPwIC),
+          (   entails(Ro,Ep0,En0,Ep,En)
+          ->  (   exists_file(OutASPwIC)
+              ->  delete_file(OutASPwIC)
+              ;   true
+              )
+          ;   (   asp(Ro,Ep0,En0,Ep,En,[], RoASPwIC),
+                  dump_rules(RoASPwIC,OutASPwIC),
+                  print_message(error,format("the learnt ABA framework does not entail the examples (see ~w)",[OutASPwIC]))
+              )
+          )
+      )
+  ;   true 
   ).
 xabal_proc(_,_,_,_,_,_,_, _) :-
   sol_counter(N),
@@ -231,7 +241,12 @@ set_lopt(verbosity(X)) :-
   !,
   retractall(lopt(verbosity(_))),
   verbosity_value(X,V),
-  assert(lopt(verbosity(V))).
+  assert(lopt(verbosity(V))),
+  (   lopt(verbosity(V))
+  ->  set_lopt(check_ic)
+  ;
+      true
+  ).
 set_lopt(log_stream(user_output)) :-
   !,
   retractall(lopt(log_stream(_))),

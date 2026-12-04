@@ -1,5 +1,6 @@
 % This file is part of the ABALearn project.
-% Copyright (C) 2023, 2024  The ABALearn's Authors
+% Copyright (C) 2023-2026  The ABALearn Authors
+% SPDX-License-Identifier: GPL-3.0-or-later
 
 % This program is free software: you can redistribute it and/or modify
 % it under the terms of the GNU General Public License as published by
@@ -11,15 +12,20 @@
 % MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 % GNU General Public License for more details.
 
-:- module(clingo,
+% You should have received a copy of the GNU General Public License
+% along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+:- module(asp_engine,
     [  entails/5
     ,  extension/2
     ,  extension/3
     ,  extensions/2
-    ,  extensions/3    
+    ,  extensions/3
     ,  rote_lerning_solver/7
     ,  satisfiable/1
     ]).
+
+:- use_module(library(process)).
 
 rote_lerning_solver(Ri,Ep0,En0,Ep,En,Ls, Cs1) :-
     asp(Ri,Ep0,En0,Ep,En,Ls, S),
@@ -36,8 +42,9 @@ rote_lerning_solver(Ri,Ep0,En0,Ep,En,Ls, Cs1) :-
 % atoms whose predicate does not end in _P are dropped.
 filter([],[]).
 filter([A|As],As1) :-
-    (   A =.. [P_P|Args],
-        atom_concat(P,'_P',P_P)
+    (   (   A =.. [P_P|Args],
+            atom_concat(P,'_P',P_P)
+        )
     ->  (   A1 =.. [P|Args],
             As1 = [A1|As2]
         )
@@ -52,16 +59,14 @@ filter([A|As],As1) :-
 %              first answer set that is not an answer set of Rs; other such
 %              subsets are returned on backtracking
 % Cs is none if Rs is unsatisfiable; fails if clingo stops with no answer set
-% for another reason (status unknown or none, see clingo.pl).
+% for another reason (status unknown or none, see clingo_last_answer/2).
 compute_as(Rs, Cs) :-
     lopt(learning_mode(brave)),
     !,
     dump_rules(Rs),
     clingo_last_answer(E,Status),
     (   memberchk(Status,[optimum,satisfiable])
-    ->  (   Cs = E,
-            delete_stderr_log
-        )
+    ->  Cs = E
     ;   (   Status == unsatisfiable,
             Cs = none
         )
@@ -77,8 +82,7 @@ compute_as(Rs, Cs) :-
             clingo_all_answers(Es,Status),
             (   Status == satisfiable
             ->  (   maplist(sort,Es,Os),
-                    diffall([E1],Os,Cs),
-                    delete_stderr_log
+                    diffall(E1,Os,Cs)
                 )
             ;   (   Status == unsatisfiable,
                     Cs = none
@@ -90,13 +94,33 @@ compute_as(Rs, Cs) :-
         )
     ).
 
-delete_stderr_log :-
-    (   exists_file('clingo.stderr.log')
-    ->  delete_file('clingo.stderr.log')
-    ;   true
-    ).
+% diffall(+E,+Os, -O)
+% O is a non-empty ordered subset of the arguments F of the atoms gi(F) in the
+% answer set E that is not in Os (a list of ordered answer sets); other such
+% subsets are returned on backtracking.
+diffall(E,Os,O) :-
+    gi_args(E,Fs0),
+    sort(Fs0,Fs),
+    ord(Fs,O),
+    \+ memberchk(O,Os).
 
-:- use_module(library(process)).
+% gi_args(+As,-Fs)
+% Fs are the arguments F of the atoms gi(F) in As, in the same order.
+gi_args([],[]).
+gi_args([A|As],Fs) :-
+    (   A = gi(F)
+    ->  Fs = [F|Fs1]
+    ;   Fs = Fs1
+    ),
+    gi_args(As,Fs1).
+
+% ord(+L,-S)
+% S is a non-empty subsequence of L; all of them are returned on backtracking.
+ord([H|_],[H]).
+ord([_|T],S) :-
+    ord(T,S).
+ord([H|T],[H|S]) :-
+    ord(T,S).
 
 % clingo_answer(-E,-Status)
 % First answer set of asp.clingo (no optimization), with Status:
@@ -106,7 +130,7 @@ delete_stderr_log :-
 %                   error or a missing file; see the stderr log), E is none
 %   none          - no status line: clingo could not be run, E is none
 clingo_answer(E,Status) :-
-    clingo_run('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore -n1 2>> clingo.stderr.log',first, E,Status).
+    clingo_run('--opt-mode=ignore -n1',first, E,Status).
 
 % clingo_last_answer(-E,-Status)
 % Last (optimal) answer set of asp.clingo, with Status:
@@ -119,33 +143,70 @@ clingo_answer(E,Status) :-
 %                   error or a missing file; see the stderr log), E is none
 %   none          - no status line: clingo could not be run, E is none
 clingo_last_answer(E,Status) :-
-    clingo_run('clingo ${ASP_INCL} asp.clingo --out-ifs=, --quiet=1 --time-limit=${CLINGO_TIME_LIMIT} 2>> clingo.stderr.log',last, E,Status).
+    clingo_run('--quiet=1 --time-limit=${CLINGO_TIME_LIMIT}',last, E,Status).
 
 % clingo_all_answers(-Es,-Status)
 % All answer sets of asp.clingo (no optimization), in the order clingo prints
 % them, with Status as in clingo_answer/2; Es is none if there is none.
 clingo_all_answers(Es,Status) :-
-    clingo_run('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore -n0 2>> clingo.stderr.log',all, Rs,Status),
+    clingo_run('--opt-mode=ignore -n0',all, Rs,Status),
     (   Rs == none
     ->  Es = none
     ;   reverse(Rs,Es)
     ).
 
-% clingo_run(+Cmd,+Which, -E,-Status)
-% Runs the shell command Cmd (a clingo call) and returns the answer sets
+% clingo_stderr_log(-Log)
+% Log is the file where clingo's error output goes; it is overwritten at each
+% call, so it holds the messages of the last one, and deleted if there are
+% none (see remove_empty_log/1).
+clingo_stderr_log('clingo.stderr.log').
+
+% clingo_run(+Opts,+Which, -E,-Status)
+% Runs clingo on asp.clingo with the options Opts and returns the answer sets
 % printed, each as a list of atoms: with Which first or last, E is the first
 % or last answer set; with Which all, E is the list of all of them, the last
 % one first. E is none if there is none. Status is optimum, satisfiable,
-% unsatisfiable, unknown or none (see clingo_last_answer/2).
+% unsatisfiable, unknown or none (see clingo_last_answer/2); a warning is
+% printed if clingo stopped because of an error (see check_errors/2).
 % At verbosity debugging, clingo's raw output is also saved to cc.clingo.
-clingo_run(Cmd,Which, E,Status) :-
+clingo_run(Opts,Which, E,Status) :-
+    clingo_stderr_log(Log),
+    format(atom(Cmd),'clingo ${ASP_INCL} asp.clingo --out-ifs=, ~w 2> ~w',[Opts,Log]),
     process_create(path(sh),['-c',Cmd],[stdout(pipe(Out)),process(Pid)]),
     open_save('cc.clingo', Save),
     call_cleanup(scan_lines(Out,Which,Save,none,none, E,Status),
                  (   close(Out),
                      process_wait(Pid,_),
                      close_save(Save)
-                 )).
+                 )),
+    check_errors(Status,Log),
+    remove_empty_log(Log).
+
+% check_errors(+Status,+Log)
+% Prints a warning with clingo's error output (in Log) if clingo stopped
+% because of an error: status none (clingo could not be run), or unknown with
+% an error message (unknown without one means that the time limit was hit
+% before any answer set was found).
+check_errors(Status,Log) :-
+    memberchk(Status,[unknown,none]),
+    read_file_to_string(Log,Msg,[]),
+    (   Status == none
+    ;   sub_string(Msg,_,_,_,"*** ERROR")
+    ),
+    !,
+    print_message(warning,format("clingo failed (status ~w), ~w:~n~s",[Status,Log,Msg])).
+check_errors(_,_).
+
+% remove_empty_log(+Log)
+% Deletes Log if clingo wrote nothing to it, so that it exists only when there
+% is something to look at.
+remove_empty_log(Log) :-
+    (   (   exists_file(Log),
+            size_file(Log,0)
+        )
+    ->  delete_file(Log)
+    ;   true
+    ).
 
 % open_save(+File, -Save)
 % Save is a stream on File if verbosity is at least debugging, none otherwise.
@@ -181,8 +242,9 @@ scan_line(L,In,Which,Save,E0,S, E,S) :-
     !,
     read_line_to_string(In,AL),
     save_line(Save,AL),
-    (   Which == first,
-        E0 \== none
+    (   (   Which == first,
+            E0 \== none
+        )
     ->  E = E0
     ;   (   atomic_list_concat(['[',AL,']'],AS),
             term_string(A,AS),
@@ -222,175 +284,70 @@ close_save(none) :-
 close_save(Save) :-
     close(Save).
 
+% -----------------------------------------------------------------------------
+% entails(+R,+Ep0,+En0,+Ep,+En)
+% R entails all elements in Ep and R does not entail any element of En, that is
+% the ASP program built by asp/7 is:
+%   brave    - satisfiable
+%   cautious - unsatisfiable
+% Fails if clingo stops because of an error (status unknown or none).
+entails(R,Ep0,En0,Ep,En) :-
+    lopt(learning_mode(Mode)),
+    entails_status(Mode,Expected),
+    asp(R,Ep0,En0,Ep,En,[], A),
+    dump_rules(A),
+    clingo_answer(_,Status),
+    !,
+    Status == Expected.
 
-%%%%%%%
-rote_lerning_solver___(Ri,Ep0,En0,Ep,En,Ls, Cs1) :-
-  asp(Ri,Ep0,En0,Ep,En,Ls, S),
-  compute_conseq(S, Cs),
-  ( Cs == [] ->
-    ( abalearn_log(info,write('rote_lerning_solver result: bottom!')), fail )
-  ;
-    filter(Cs,Cs1)
-  ).
-%
-% filter([],[]).
-% filter([A|As],[A1|As1]) :-
-%   findall(Atom2, ( member(Atom1,A), Atom1 =.. [P_P|Args], atom_concat(P,'_P',P_P), Atom2 =.. [P|Args] ), A1),
-%   filter(As,As1).
-
-% write the computed consequences (read from cc.clingo) as a prolog list L into cc.pl
-compute_conseq(Rs, Cs) :-
-  lopt(learning_mode(brave)),
-  % write rules to file
-  dump_rules(Rs),
-  % invoke clingo to compute the consequences of Rs and write them to cc.clingo
-  shell('clingo ${ASP_INCL} asp.clingo --out-ifs=, --quiet=1 --time-limit=${CLINGO_TIME_LIMIT} > cc.clingo 2>> clingo.stderr.txt',_),
-  shell('cat cc.clingo | grep \'^OPTIMUM FOUND\\|^SATISFIABLE\'',EXIT_CODE),
-  EXIT_CODE == 0, % exit status of grep: 0 stands for 'One or more lines were selected.'
-  !,
-  shell('cat cc.clingo | grep -A1 \'^Answer:\' |  awk \'/Answer:/ {f=NR}; f && NR==f+1 { last = $0 } END { print "[" last "]." }\' > cc.pl'),
-  see('cc.pl'),
-  % read 'cc.clingo' and assert it into the database
-  read_all(Cs),
-  seen,
-  shell('rm -f clingo.stderr.log',_).
-compute_conseq(Rs, [S1]) :-
-  lopt(learning_mode(cautious)),
-  utl_rules_append(Rs,[directive(show,gi/1)], Rs1),
-  % write rules to file
-  dump_rules(Rs1),
-  % invoke clingo to compute the consequences of Rs and write them to cc.clingo
-  shell('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore > cc.clingo 2>> clingo.stderr.log',_),
-  shell('cat cc.clingo | grep -A1 \'^Answer:\' |  awk \'/Answer:/ {f=NR}; f && NR==f+1 { print "[",$0,"]."}\' > cc.pl'),
-  shell('cat cc.clingo | grep \'^SATISFIABLE\'',EXIT_CODE1),
-  EXIT_CODE1 == 0, % exit status of grep: 0 stands for 'One or more lines were selected.'
-  see('cc.pl'),
-  % read 'cc.clingo' and assert it into the database
-  read_all(Cs1), % Cs is a singleton  
-  seen, 
-  %%%%
-  % write rules to file
-  dump_rules(Rs),
-  % invoke clingo to compute the consequences of Rs and write them to cc.clingo
-  shell('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore -n0 > cc.clingo 2>> clingo.stderr.log',_),
-  shell('cat cc.clingo | grep -A1 \'^Answer:\' |  awk \'/Answer:/ {f=NR}; f && NR==f+1 { print "[",$0,"]."}\' > cc.pl'),
-  shell('cat cc.clingo | grep \'^SATISFIABLE\'',EXIT_CODE),
-  EXIT_CODE == 0, % exit status of grep: 0 stands for 'One or more lines were selected.'
-  !, 
-  see('cc.pl'),
-  % read 'cc.clingo' and assert it into the database
-  read_all_ord(Cs), 
-  seen,
-  diffall(Cs1,Cs,S1),
-  shell('rm -f clingo.stderr.log',_).
-compute_conseq(_, []) :-
-  shell('cat cc.clingo | grep \'^UNSATISFIABLE\' > /dev/null',EXIT_CODE),
-  EXIT_CODE == 0,
-  !.
-% assert all terms from file
-read_all([A|As]) :-
-  read(A),
-  A \== end_of_file,
-  !,
-  read_all(As).
-read_all([]).
-% assert all terms from file
-read_all_ord([O|Os]) :-
-  read(A),
-  A \== end_of_file,
-  !,
-  sort(A,O),
-  read_all_ord(Os).
-read_all_ord([]).
-
-%
-diffall([Cs1],Cs,O) :-
-  findall(F,member(gi(F),Cs1),FCs), 
-  sort(FCs,S),
-  !, 
-  ord(S,O),
-  \+ memberchk(O,Cs).
-  
-%
-ord([H|_],[H]).
-ord([_|T],S) :-
-  ord(T,S).
-ord([H|T],[H|S]) :-
-  ord(T,S).
+% entails_status(?Mode,?Status)
+% Status is the clingo status that entails/5 requires in the learning Mode.
+entails_status(brave,    satisfiable).
+entails_status(cautious, unsatisfiable).
 
 % -----------------------------------------------------------------------------
-% R entails all elements in Ep and R does not entail any element of En
-entails(R,Ep0,En0,Ep,En) :-
-  lopt(learning_mode(brave)),
-  asp(R,Ep0,En0,Ep,En,[], A),
-  % write rules to file
-  dump_rules(A),
-  % invoke clingo to compute the consequences of Rs and write them to cc.clingo
-  shell('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore > cc.clingo 2>> clingo.stderr.txt',_EXIT_CODE),
-  shell('cat cc.clingo | grep \'^SATISFIABLE\'  > /dev/null',EXIT_CODE),
-  !,
-  EXIT_CODE == 0. % exit status of grep: 0 stands for 'One or more lines were selected.'
-entails(R,Ep0,En0,Ep,En) :-
-  lopt(learning_mode(cautious)),
-  asp(R,Ep0,En0,Ep,En,[], A),
-  % write rules to file
-  dump_rules(A),
-  % invoke clingo to compute the consequences of Rs and write them to cc.clingo
-  shell('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore > cc.clingo 2>> clingo.stderr.txt',_EXIT_CODE),
-  shell('cat cc.clingo | grep \'^UNSATISFIABLE\'  > /dev/null',EXIT_CODE),
-  !,
-  EXIT_CODE == 0. % exit status of grep: 0 stands for 'One or more lines were selected.'  
-
-% -----------------------------------------------------------------------------
-% extension/2  
+% extension/2
 extension(ABAF, E) :-
-  extension(ABAF,[], E).
-% extension/3
-extension(ABAF,Ps, E) :-
-  % for each P/N in Ps, add a show directive
-  % if Ps is empty, then the extension includes all the predicates 
-  findall(directive(show,P/N),member(P/N,Ps),Sw),
-  utl_rules_append(ABAF,Sw,Rs),
-  % create the ASP encoding
-  asp(Rs,[],[],[],[],[], RsASP),
-  % write rules to file
-  dump_rules(RsASP),
-  % invoke clingo to compute the answer sets of RsASP and write them to cc.clingo
-  shell('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore -n1 > cc.clingo 2>> clingo.stderr.log',_),
-  shell('cat cc.clingo | grep -A1 \'^Answer:\' |  awk \'/Answer:/ {f=NR}; f && NR==f+1 { print "[",$0,"]."}\' > cc.pl'),
-  shell('cat cc.clingo | grep \'^SATISFIABLE\'',EXIT_CODE),
-  !,
-  EXIT_CODE == 0, % exit status of grep: 0 stands for 'One or more lines were selected.'
-  see('cc.pl'),
-  % read 'cc.clingo' - read first extension
-  read_all([E]),
-  seen.
+    extension(ABAF,[], E).
 
-% extension/2  
+% extension(+ABAF,+Ps, -E)
+% E is the first extension (answer set) of ABAF, showing only the predicates
+% P/N in Ps, or all the predicates if Ps is empty.
+% Fails if there is none or clingo stops because of an error.
+extension(ABAF,Ps, E) :-
+    dump_abaf(ABAF,Ps),
+    clingo_answer(E0,Status),
+    !,
+    Status == satisfiable,
+    E = E0.
+
+% extensions/2
 extensions(ABAF, Es) :-
-  extensions(ABAF,[], Es).
-% extension/3
+    extensions(ABAF,[], Es).
+
+% extensions(+ABAF,+Ps, -Es)
+% Es is the list of all the extensions (answer sets) of ABAF, showing only the
+% predicates P/N in Ps, or all the predicates if Ps is empty.
+% Fails if there is none or clingo stops because of an error.
 extensions(ABAF,Ps, Es) :-
-  % for each P/N in Ps, add a show directive
-  % if Ps is empty, then the extension includes all the predicates 
-  findall(directive(show,P/N),member(P/N,Ps),Sw),
-  utl_rules_append(ABAF,Sw,Rs),
-  % create the ASP encoding
-  asp(Rs,[],[],[],[],[], RsASP),
-  % write rules to file
-  dump_rules(RsASP),
-  % invoke clingo to compute the answer sets of RsASP and write them to cc.clingo
-  shell('clingo ${ASP_INCL} asp.clingo --out-ifs=, --opt-mode=ignore -n0 > cc.clingo 2>> clingo.stderr.log',_),
-  shell('cat cc.clingo | grep -A1 \'^Answer:\' |  awk \'/Answer:/ {f=NR}; f && NR==f+1 { print "[",$0,"]."}\' > cc.pl'),
-  shell('cat cc.clingo | grep \'^SATISFIABLE\'',EXIT_CODE),
-  !,
-  EXIT_CODE == 0, % exit status of grep: 0 stands for 'One or more lines were selected.'
-  see('cc.pl'),
-  % read 'cc.clingo' (list of extensions)
-  read_all(Es),
-  seen. 
+    dump_abaf(ABAF,Ps),
+    clingo_all_answers(Es0,Status),
+    !,
+    Status == satisfiable,
+    Es = Es0.
+
+% dump_abaf(+ABAF,+Ps)
+% Writes the ASP encoding of ABAF to asp.clingo, with a show directive for
+% each P/N in Ps (if Ps is empty, all the predicates are shown).
+dump_abaf(ABAF,Ps) :-
+    maplist(show_directive,Ps,Sw),
+    utl_rules_append(ABAF,Sw,Rs),
+    asp(Rs,[],[],[],[],[], RsASP),
+    dump_rules(RsASP).
+
+show_directive(P/N, directive(show,P/N)).
 
 % -----------------------------------------------------------------------------
-% extension/1
+% satisfiable/1
 satisfiable(ABAF) :-
-  extension(ABAF, _). 
+    extension(ABAF, _).
